@@ -3,8 +3,11 @@ package com.ziondev.qtui.utils
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.util.text.StringUtil
+import com.intellij.util.concurrency.AppExecutorUtil
 import com.ziondev.qtui.QtUiCompilerBundle
+import java.util.concurrent.TimeUnit
 
 /**
  * Helper object for displaying notifications in a consistent manner.
@@ -26,20 +29,21 @@ object NotificationHelper {
      * @param type The type of notification (INFO, WARNING, ERROR).
      */
     fun show(project: Project, content: String, type: NotificationType) {
-        val group = NotificationGroupManager.getInstance().getNotificationGroup(NOTIFICATION_GROUP_ID)
-        val notification = group?.createNotification(
-            QtUiCompilerBundle.message("notification.title"),
-            StringUtil.escapeXmlEntities(content),
-            type
-        )
-
-        notification?.notify(project)
-
-        // Auto-expire the notification after the configured time
-        notification?.let {
-            com.intellij.util.Alarm(project).addRequest({
-                it.expire()
-            }, NOTIFICATION_EXPIRE_MS)
+        if (project.isDisposed) return
+        ApplicationManager.getApplication().invokeLater {
+            if (project.isDisposed) return@invokeLater
+            val group = NotificationGroupManager.getInstance().getNotificationGroup(NOTIFICATION_GROUP_ID)
+            val notification = group?.createNotification(
+                QtUiCompilerBundle.message("notification.title"),
+                StringUtil.escapeXmlEntities(content),
+                type
+            )
+            notification?.notify(project)
+            notification?.let {
+                AppExecutorUtil.getAppScheduledExecutorService().schedule({
+                    ApplicationManager.getApplication().invokeLater { it.expire() }
+                }, NOTIFICATION_EXPIRE_MS, TimeUnit.MILLISECONDS)
+            }
         }
     }
 

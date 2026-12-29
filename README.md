@@ -92,6 +92,9 @@ Files** (`Ctrl+Alt+Shift+U`) compiles the whole project, or selected directories
 from the Project View. The batch skips excluded/ignored folders and the configured
 virtual environment, applies the UI filter, and reports a single summary with
 error details. Conflicting output paths are rejected instead of overwriting files.
+Compilation appears as a cancellable background task in the IDE status bar.
+Cancelling stops the active compiler and skips remaining files while preserving
+previous output for unfinished compilations.
 
 ### For CLion / C++ Users
 

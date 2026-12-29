@@ -6,6 +6,7 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
@@ -34,6 +35,7 @@ class UiCompilerService(private val project: Project) : Disposable {
     private val disposed = AtomicBoolean(false)
     private val queue = CompilationQueue(AppExecutorUtil.createBoundedApplicationPoolExecutor("Qt UI Compiler", 1))
     private val runner = CompilerProcessRunner()
+    private val progress = CompilationProgress(project)
     private val cachedUicExecutable = AtomicReference<CachedExecutable?>(null)
 
     private data class CachedExecutable(val path: String, val settingsKey: List<String>)
@@ -45,7 +47,12 @@ class UiCompilerService(private val project: Project) : Disposable {
     fun compileUiFile(uiFile: VirtualFile) {
         if (!isActive() || !uiFile.isValid || uiFile.isDirectory) return
         val settings = QtUiCompilerSettings.getInstance(project).state.copy()
-        queue.submit(uiFile.path) { ticket -> executeCompilation(uiFile, settings, ticket) }
+        queue.submit(uiFile.path) { ticket ->
+            progress.run(QtUiCompilerBundle.message("progress.compiling", uiFile.name)) { indicator ->
+                indicator.isIndeterminate = true
+                executeCompilation(uiFile, settings, ticket, indicator = indicator)
+            }
+        }
     }
 
     fun compileUiFiles(roots: List<VirtualFile>) {
@@ -53,16 +60,18 @@ class UiCompilerService(private val project: Project) : Disposable {
         val settings = QtUiCompilerSettings.getInstance(project).state.copy()
         val scope = roots.distinctBy { it.path }.toList()
         queue.submit("batch:" + scope.joinToString("|") { it.path }) { ticket ->
-            try {
-                executeBatch(scope, settings, ticket)
-            } catch (_: CancellationException) {
-                // A newer request or project disposal superseded this batch.
-            } catch (exception: IOException) {
-                batchError(ticket, exception)
-            } catch (exception: InvalidPathException) {
-                batchError(ticket, exception)
-            } catch (exception: SecurityException) {
-                batchError(ticket, exception)
+            progress.run(QtUiCompilerBundle.message("progress.batch")) { indicator ->
+                try {
+                    executeBatch(scope, settings, ticket, indicator)
+                } catch (_: CancellationException) {
+                    // A newer request or project disposal superseded this batch.
+                } catch (exception: IOException) {
+                    batchError(ticket, exception)
+                } catch (exception: InvalidPathException) {
+                    batchError(ticket, exception)
+                } catch (exception: SecurityException) {
+                    batchError(ticket, exception)
+                }
             }
         }
     }
@@ -74,10 +83,13 @@ class UiCompilerService(private val project: Project) : Disposable {
     }
 
     private fun executeBatch(
-        roots: List<VirtualFile>, settings: QtUiCompilerSettings.State, ticket: CompilationQueue.Ticket
+        roots: List<VirtualFile>, settings: QtUiCompilerSettings.State, ticket: CompilationQueue.Ticket,
+        indicator: ProgressIndicator
     ) {
         if (!isCurrent(ticket)) return
         val projectPath = project.basePath ?: return
+        indicator.isIndeterminate = true
+        indicator.text = QtUiCompilerBundle.message("progress.scanning")
         val venv = settings.virtualEnvironmentPath.takeIf { it.isNotBlank() }?.let {
             PathResolver.resolve(it, projectPath, settings.useRelativePaths).toAbsolutePath().normalize()
         }
@@ -89,7 +101,10 @@ class UiCompilerService(private val project: Project) : Disposable {
                     index.isExcluded(it) || index.isUnderIgnored(it) ||
                         (venv != null && Paths.get(it.path).toAbsolutePath().normalize().startsWith(venv))
                 },
-                checkCanceled = { if (!isCurrent(ticket)) throw CancellationException() }
+                checkCanceled = {
+                    indicator.checkCanceled()
+                    if (!isCurrent(ticket)) throw CancellationException()
+                }
             )
         }
         if (!isCurrent(ticket)) return
@@ -105,14 +120,23 @@ class UiCompilerService(private val project: Project) : Disposable {
         val inputs = files.map { Paths.get(it.path).toAbsolutePath().normalize() }
         val outputs = inputs.map { CompilationOutput.resolve(it, settings.outputPath, Paths.get(projectPath), executable) }
         val conflicts = UiFileCollector.conflictingOutputs(inputs, outputs)
-        val results = files.mapIndexed { index, file ->
-            if (outputs[index] in conflicts) {
+        val results = mutableListOf<UiCompilationResult>()
+        indicator.isIndeterminate = false
+        for ((index, file) in files.withIndex()) {
+            if (!isCurrent(ticket) || indicator.isCanceled) break
+            indicator.text = QtUiCompilerBundle.message("progress.compiling", file.name)
+            indicator.fraction = index.toDouble() / files.size
+            val result = if (outputs[index] in conflicts) {
                 UiCompilationResult(CompilationStatus.FAILED, QtUiCompilerBundle.message("notification.batch.collision", file.name))
-            } else executeCompilation(file, settings, ticket, notify = false, executableOverride = executable)
+            } else executeCompilation(file, settings, ticket, notify = false, executableOverride = executable, indicator = indicator)
+            results.add(result)
         }
         if (!isCurrent(ticket)) return
+        repeat(files.size - results.size) { results.add(UiCompilationResult(CompilationStatus.SKIPPED)) }
         val summary = CompilationSummary.from(results)
-        val message = QtUiCompilerBundle.message("notification.batch.summary", summary.succeeded, summary.failed, summary.skipped, files.size)
+        val key = if (indicator.isCanceled) "notification.batch.cancelled" else "notification.batch.summary"
+        if (!indicator.isCanceled) indicator.fraction = 1.0
+        val message = QtUiCompilerBundle.message(key, summary.succeeded, summary.failed, summary.skipped, files.size)
         val details = results.filter { it.status == CompilationStatus.FAILED }.take(3).joinToString("\n") { it.detail.take(500) }
         NotificationHelper.show(project, if (details.isBlank()) message else "$message\n$details",
             if (summary.failed > 0) NotificationType.WARNING else NotificationType.INFORMATION)
@@ -123,9 +147,10 @@ class UiCompilerService(private val project: Project) : Disposable {
         settings: QtUiCompilerSettings.State,
         ticket: CompilationQueue.Ticket,
         notify: Boolean = true,
-        executableOverride: String? = null
+        executableOverride: String? = null,
+        indicator: ProgressIndicator? = null
     ): UiCompilationResult {
-        if (!isCurrent(ticket) || !uiFile.isValid) return UiCompilationResult(CompilationStatus.SKIPPED)
+        if (!isCurrent(ticket) || indicator?.isCanceled == true || !uiFile.isValid) return UiCompilationResult(CompilationStatus.SKIPPED)
         val projectPath = project.basePath ?: return UiCompilationResult(CompilationStatus.SKIPPED)
         var temporary: Path? = null
         return try {
@@ -144,8 +169,8 @@ class UiCompilerService(private val project: Project) : Disposable {
             if (!isCurrent(ticket)) return UiCompilationResult(CompilationStatus.SKIPPED)
 
             val commandLine = buildCommandLine(executable, input, temporary, projectPath, settings)
-            val result = runner.run { commandLine.createProcess() }
-            if (!isCurrent(ticket)) return UiCompilationResult(CompilationStatus.SKIPPED)
+            val result = runner.run(isCancelled = { !isCurrent(ticket) || indicator?.isCanceled == true }) { commandLine.createProcess() }
+            if (!isCurrent(ticket) || result.cancelled || indicator?.isCanceled == true) return UiCompilationResult(CompilationStatus.SKIPPED)
             if (result.timedOut) {
                 logger.warn("UIC process timed out for ${uiFile.path}")
                 failure(ticket, QtUiCompilerBundle.message("notification.error.timeout", 30), notify)

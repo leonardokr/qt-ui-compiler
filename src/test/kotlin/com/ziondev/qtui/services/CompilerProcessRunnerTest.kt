@@ -9,7 +9,9 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 class CompilerProcessRunnerTest {
@@ -90,6 +92,33 @@ class CompilerProcessRunnerTest {
             assertThatThrownBy {
                 runner.run { GeneralCommandLine(root.resolve("missing-uic.exe").toString()).createProcess() }
             }.isInstanceOf(ExecutionException::class.java)
+        }
+    }
+
+    @Test
+    fun `cancellation before launch never starts the compiler`() {
+        CompilerProcessRunner().use { runner ->
+            assertThatThrownBy {
+                runner.run(isCancelled = { true }) { error("Must not launch") }
+            }.isInstanceOf(CancellationException::class.java)
+        }
+    }
+
+    @Test
+    fun `cancelling an active compilation kills the process without reporting a timeout`() {
+        val marker = root.resolve("ready")
+        val cancelled = AtomicBoolean(false)
+        val process = AtomicReference<Process>()
+        CompilerProcessRunner().use { runner ->
+            val future = CompletableFuture.supplyAsync {
+                runner.run(isCancelled = cancelled::get) { start("hang", marker.toString()).also(process::set) }
+            }
+            await { Files.exists(marker) }
+            cancelled.set(true)
+            val result = future.get(10, TimeUnit.SECONDS)
+            assertThat(result.cancelled).isTrue()
+            assertThat(result.timedOut).isFalse()
+            await { !process.get().isAlive }
         }
     }
 

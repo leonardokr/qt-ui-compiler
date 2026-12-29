@@ -6,7 +6,9 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-internal data class CompilerResult(val exitCode: Int, val stdout: String, val stderr: String, val timedOut: Boolean)
+internal data class CompilerResult(
+    val exitCode: Int, val stdout: String, val stderr: String, val timedOut: Boolean, val cancelled: Boolean = false
+)
 
 /** Owns the active process so project disposal can terminate it and its children. */
 internal class CompilerProcessRunner(private val timeoutMillis: Long = 30_000) : AutoCloseable {
@@ -14,7 +16,8 @@ internal class CompilerProcessRunner(private val timeoutMillis: Long = 30_000) :
     private var closed = false
     private var active: Process? = null
 
-    fun run(start: () -> Process): CompilerResult {
+    fun run(isCancelled: () -> Boolean = { false }, start: () -> Process): CompilerResult {
+        if (isCancelled()) throw CancellationException()
         synchronized(lock) { if (closed) throw CancellationException() }
         val process = start()
         synchronized(lock) {
@@ -28,10 +31,21 @@ internal class CompilerProcessRunner(private val timeoutMillis: Long = 30_000) :
         val stderr = OutputTail()
         val readers = listOf(read(process.inputStream, stdout), read(process.errorStream, stderr))
         try {
-            val finished = process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+            var finished = false
+            var cancelled = false
+            while (!finished) {
+                if (isCancelled()) {
+                    cancelled = true
+                    break
+                }
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0) break
+                finished = process.waitFor(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS)
+            }
             if (!finished) terminate(process)
             readers.forEach { it.join(1_000) }
-            return CompilerResult(if (finished) process.exitValue() else -1, stdout.text(), stderr.text(), !finished)
+            return CompilerResult(if (finished) process.exitValue() else -1, stdout.text(), stderr.text(), !finished && !cancelled, cancelled)
         } catch (exception: InterruptedException) {
             terminate(process)
             Thread.currentThread().interrupt()

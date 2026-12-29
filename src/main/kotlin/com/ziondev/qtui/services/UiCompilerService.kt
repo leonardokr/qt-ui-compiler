@@ -90,7 +90,7 @@ class UiCompilerService(private val project: Project) : Disposable {
         val venv = settings.virtualEnvironmentPath.takeIf { it.isNotBlank() }?.let {
             PathResolver.resolve(it, projectPath, settings.useRelativePaths).toAbsolutePath().normalize()
         }
-        val files = ReadAction.compute<List<VirtualFile>, RuntimeException> {
+        val files = ReadAction.nonBlocking<List<VirtualFile>> {
             val index = ProjectFileIndex.getInstance(project)
             UiFileCollector.collect(roots,
                 matches = { UiFileDetector.matches(it, settings.uiFilePattern, project) },
@@ -103,7 +103,7 @@ class UiCompilerService(private val project: Project) : Disposable {
                     if (!isCurrent(ticket)) throw CancellationException()
                 }
             )
-        }
+        }.wrapProgress(indicator).expireWhen { !isCurrent(ticket) }.executeSynchronously()
         if (!isCurrent(ticket)) return
         if (files.isEmpty()) {
             NotificationHelper.info(project, QtUiCompilerBundle.message("notification.batch.empty"))

@@ -3,10 +3,10 @@ package com.ziondev.qtui.services
 import com.intellij.execution.ExecutionException
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.application.NonBlockingReadAction
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
-import com.intellij.openapi.util.ThrowableComputable
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.util.concurrency.AppExecutorUtil
@@ -23,6 +23,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -64,9 +65,12 @@ class UiCompilerServiceTest {
             CompilerResult(0, "", "", false)
         }
         every { anyConstructed<CompilerProcessRunner>().close() } just Runs
-        every { ReadAction.compute<List<VirtualFile>, RuntimeException>(any()) } answers {
-            firstArg<ThrowableComputable<List<VirtualFile>, RuntimeException>>().compute()
-        }
+        val scan = slot<Callable<List<VirtualFile>>>()
+        val read = mockk<NonBlockingReadAction<List<VirtualFile>>>()
+        every { ReadAction.nonBlocking<List<VirtualFile>>(capture(scan)) } returns read
+        every { read.wrapProgress(indicator) } returns read
+        every { read.expireWhen(any()) } returns read
+        every { read.executeSynchronously() } answers { scan.captured.call() }
         every { ProjectFileIndex.getInstance(project) } returns mockk(relaxed = true)
         val tool = Files.writeString(root.resolve("compiler${PlatformUtils.executableExtension}"), "tool")
         check(tool.toFile().setExecutable(true))

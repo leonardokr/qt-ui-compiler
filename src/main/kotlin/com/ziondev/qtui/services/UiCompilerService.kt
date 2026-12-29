@@ -154,16 +154,8 @@ class UiCompilerService(private val project: Project) {
         }
     }
 
-    /**
-     * Refreshes the output file in the IDE.
-     * Uses a short delay to ensure the file system has finished writing.
-     */
     private fun refreshOutputFile(outputFile: File) {
-        ApplicationManager.getApplication().invokeLater {
-            // Small delay to ensure file is fully written
-            Thread.sleep(100)
-            LocalFileSystem.getInstance().refreshAndFindFileByIoFile(outputFile)
-        }
+        LocalFileSystem.getInstance().refreshNioFiles(listOf(outputFile.toPath()), true, false, null)
     }
 
     private fun createOutputDirectoryIfNeeded(outputFile: File) {

@@ -46,9 +46,9 @@ object SettingsValidator {
             return ValidationResult.valid() // Empty is allowed, will auto-detect
         }
 
-        val absolutePath = resolvePath(path, projectPath, useRelative)
-
-        if (!isValidPath(absolutePath)) {
+        val absolutePath = try {
+            PathResolver.resolve(path, projectPath, useRelative).toString()
+        } catch (_: InvalidPathException) {
             return ValidationResult.invalid("Invalid path format")
         }
 
@@ -117,9 +117,9 @@ object SettingsValidator {
         useRelative: Boolean,
         fieldName: String
     ): ValidationResult {
-        val absolutePath = resolvePath(path, projectPath, useRelative)
-
-        if (!isValidPath(absolutePath)) {
+        try {
+            PathResolver.resolve(path, projectPath, useRelative)
+        } catch (_: InvalidPathException) {
             return ValidationResult.invalid("Invalid path format for $fieldName")
         }
 
@@ -129,18 +129,6 @@ object SettingsValidator {
         }
 
         return ValidationResult.valid()
-    }
-
-    private fun resolvePath(path: String, projectPath: String?, useRelative: Boolean): String {
-        return if (useRelative && projectPath != null) {
-            try {
-                Paths.get(projectPath, path).toAbsolutePath().toString()
-            } catch (e: InvalidPathException) {
-                path
-            }
-        } else {
-            path
-        }
     }
 
     private fun isValidPath(path: String): Boolean {

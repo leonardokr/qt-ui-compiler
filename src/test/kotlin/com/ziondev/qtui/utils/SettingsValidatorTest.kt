@@ -70,6 +70,20 @@ class SettingsValidatorTest {
         }
 
         @Test
+        fun `absolute executable is valid with relative mode enabled`(@TempDir tempDir: Path) {
+            val executable = File(tempDir.toFile(), "pyuic6")
+            executable.createNewFile()
+            executable.setExecutable(true)
+            val result = SettingsValidator.validateUicPath(executable.absolutePath, tempDir.toString(), true)
+            assertThat(result.isValid).isTrue()
+        }
+
+        @Test
+        fun `invalid executable path is rejected with project context`(@TempDir tempDir: Path) {
+            assertThat(SettingsValidator.validateUicPath("bad\u0000path", tempDir.toString(), true).isValid).isFalse()
+        }
+
+        @Test
         fun `directory path is invalid`(@TempDir tempDir: Path) {
             val result = SettingsValidator.validateUicPath(tempDir.toString(), null, false)
             assertThat(result.isValid).isFalse()

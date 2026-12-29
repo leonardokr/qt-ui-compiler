@@ -3,6 +3,7 @@ package com.ziondev.qtui.services
 import com.ziondev.qtui.settings.QtUiCompilerSettings
 import com.ziondev.qtui.utils.NotificationHelper
 import com.ziondev.qtui.utils.PlatformUtils
+import com.ziondev.qtui.utils.PathResolver
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.ProcessHandlerFactory
 import com.intellij.execution.process.ProcessListener
@@ -344,11 +345,7 @@ class UiCompilerService(private val project: Project) {
     // ============================================================
 
     private fun resolvePath(path: String, projectPath: String, useRelative: Boolean): String {
-        return if (useRelative) {
-            Paths.get(projectPath, path).toAbsolutePath().toString()
-        } else {
-            path
-        }
+        return PathResolver.resolve(path, projectPath, useRelative).toString()
     }
 
     /**

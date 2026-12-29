@@ -75,7 +75,7 @@ class UiCompilerService(private val project: Project) : Disposable {
                 NotificationHelper.error(project, QtUiCompilerBundle.message("notification.error.timeout", 30))
             } else if (result.exitCode != 0) {
                 val details = result.stderr.ifBlank { result.stdout }
-                logger.warn("UIC failed for ${uiFile.path}: $details")
+                logger.warn("UIC failed (exit code ${result.exitCode}) for ${uiFile.path}; command: ${commandLine.commandLineString}; output: $details")
                 NotificationHelper.compilationFailed(project, uiFile.name, result.exitCode, details)
             } else {
                 val completedOutput = temporary

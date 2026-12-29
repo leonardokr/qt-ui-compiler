@@ -66,6 +66,17 @@ Settings are located under **Settings/Preferences | Tools | Qt UI Compiler**.
 - **UI Files Filter:** Use glob patterns (e.g., `**/ui/*.ui`) to define which files the plugin should process (default: `*.ui`).
 - **Output Path/Pattern:** Define where the generated files should be stored. Use `$1` as a placeholder for the original filename.
 
+Output defaults to `<filename>.py` for Python bindings and `<filename>.h` for
+native Qt `uic`. An explicit file path such as `generated/ui_window.h` is used
+as-is; a trailing slash, an existing directory, or a name without an extension
+selects a directory. Absolute environment and compiler paths are preserved even
+when relative path mode is enabled.
+
+Compilations are queued per project, with newer saves superseding pending work
+for the same UI file. Output is replaced only after a successful compilation;
+failed or timed-out runs preserve the previous output. Closing a project cancels
+pending work and terminates its active compiler process.
+
 ## Usage
 
 1. Configure the environment and compilation settings (or use auto-detection).
@@ -98,6 +109,12 @@ The resulting ZIP file will be located in `build/distributions/`.
 ```bash
 ./gradlew test
 ```
+
+The tests exercise process failures, timeouts, cancellation, concurrent saves,
+output paths, file filters, and VFS events without requiring Qt. To also test an
+installed UIC executable, set `QT_UI_COMPILER_UIC` to its full path before running
+the same command. Pull requests run the build and tests on Windows and Linux,
+followed by compatibility verification against both supported IDE endpoints.
 
 ### Compatibility Verification
 

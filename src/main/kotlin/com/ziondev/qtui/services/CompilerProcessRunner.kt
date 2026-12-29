@@ -1,5 +1,6 @@
 package com.ziondev.qtui.services
 
+import com.intellij.execution.configurations.GeneralCommandLine
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CancellationException
@@ -15,6 +16,9 @@ internal class CompilerProcessRunner(private val timeoutMillis: Long = 30_000) :
     private val lock = Any()
     private var closed = false
     private var active: Process? = null
+
+    fun run(commandLine: GeneralCommandLine, isCancelled: () -> Boolean = { false }): CompilerResult =
+        run(isCancelled) { commandLine.createProcess() }
 
     fun run(isCancelled: () -> Boolean = { false }, start: () -> Process): CompilerResult {
         if (isCancelled()) throw CancellationException()

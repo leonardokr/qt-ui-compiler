@@ -27,7 +27,6 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 @Service(Service.Level.PROJECT)
 class UiCompilerService(private val project: Project) : Disposable {
@@ -36,9 +35,7 @@ class UiCompilerService(private val project: Project) : Disposable {
     private val queue = CompilationQueue(AppExecutorUtil.createBoundedApplicationPoolExecutor("Qt UI Compiler", 1))
     private val runner = CompilerProcessRunner()
     private val progress = CompilationProgress(project)
-    private val cachedUicExecutable = AtomicReference<CachedExecutable?>(null)
-
-    private data class CachedExecutable(val path: String, val settingsKey: List<String>)
+    private val executableResolver = UicExecutableResolver()
 
     companion object {
         fun getInstance(project: Project): UiCompilerService = project.getService(UiCompilerService::class.java)
@@ -169,7 +166,7 @@ class UiCompilerService(private val project: Project) : Disposable {
             if (!isCurrent(ticket)) return UiCompilationResult(CompilationStatus.SKIPPED)
 
             val commandLine = buildCommandLine(executable, input, temporary, projectPath, settings)
-            val result = runner.run(isCancelled = { !isCurrent(ticket) || indicator?.isCanceled == true }) { commandLine.createProcess() }
+            val result = runner.run(commandLine, isCancelled = { !isCurrent(ticket) || indicator?.isCanceled == true })
             if (!isCurrent(ticket) || result.cancelled || indicator?.isCanceled == true) return UiCompilationResult(CompilationStatus.SKIPPED)
             if (result.timedOut) {
                 logger.warn("UIC process timed out for ${uiFile.path}")
@@ -240,51 +237,13 @@ class UiCompilerService(private val project: Project) : Disposable {
         return commandLine
     }
 
-    private fun findUicExecutable(projectPath: String, settings: QtUiCompilerSettings.State): String? {
-        val key = listOf(settings.virtualEnvironmentPath, settings.uicPath, settings.useRelativePaths.toString(), projectPath)
-        cachedUicExecutable.get()?.let { cached ->
-            if (cached.settingsKey == key && isExecutable(cached.path)) return cached.path
-        }
-        val executable = resolveUicExecutable(projectPath, settings)
-        cachedUicExecutable.set(executable?.let { CachedExecutable(it, key) })
-        return executable
-    }
-
-    private fun resolveUicExecutable(projectPath: String, settings: QtUiCompilerSettings.State): String? {
-        if (settings.uicPath.isNotBlank()) {
-            val custom = PathResolver.resolve(settings.uicPath, projectPath, settings.useRelativePaths).toAbsolutePath().toString()
-            if (isExecutable(custom)) return custom
-        }
-        if (settings.virtualEnvironmentPath.isNotBlank()) {
-            val venv = PathResolver.resolve(settings.virtualEnvironmentPath, projectPath, settings.useRelativePaths).toAbsolutePath().toString()
-            val candidates = PlatformUtils.getPyQt6Paths(venv) + PlatformUtils.getPySide6Paths(venv) +
-                PlatformUtils.getPyQt5Paths(venv) + PlatformUtils.getPySide2Paths(venv)
-            candidates.firstOrNull(::isExecutable)?.let { return it }
-        }
-        val directories = System.getenv(PlatformUtils.pathEnvVar).orEmpty().split(File.pathSeparator)
-            .filter { it.isNotBlank() }.map { it.trim('"') }
-        val extensions = if (PlatformUtils.isWindows) {
-            listOf("") + (System.getenv("PATHEXT") ?: ".EXE;.CMD;.BAT;.COM").split(';').filter { it.isNotBlank() }
-        } else listOf("")
-        for (name in PlatformUtils.systemExecutables) {
-            for (directory in directories) {
-                for (extension in extensions) {
-                    val candidate = Paths.get(directory, name + extension).toAbsolutePath().toString()
-                    if (isExecutable(candidate)) return candidate
-                }
-            }
-        }
-        return null
-    }
-
-    private fun isExecutable(path: String): Boolean = File(path).let {
-        it.isFile && (PlatformUtils.isWindows || it.canExecute())
-    }
+    private fun findUicExecutable(projectPath: String, settings: QtUiCompilerSettings.State): String? =
+        executableResolver.find(projectPath, settings)
 
     private fun isActive(): Boolean = !disposed.get() && !project.isDisposed
     private fun isCurrent(ticket: CompilationQueue.Ticket): Boolean = isActive() && ticket.isCurrent()
 
-    fun invalidateCache() { cachedUicExecutable.set(null) }
+    fun invalidateCache() { executableResolver.invalidate() }
 
     override fun dispose() {
         disposed.set(true)

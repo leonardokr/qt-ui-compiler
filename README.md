@@ -122,8 +122,10 @@ The resulting ZIP file will be located in `build/distributions/`.
 ./gradlew test
 ```
 
-The tests exercise process failures, timeouts, cancellation, concurrent saves,
-output paths, file filters, and VFS events without requiring Qt. To also test an
+The tests exercise executable selection and caching, project settings migration,
+command construction, batch summaries, process failures, timeouts, cancellation,
+concurrent saves, output paths, actions, file filters, and VFS events without
+requiring Qt. To also test an
 installed UIC executable, set `QT_UI_COMPILER_UIC` to its full path before running
 the same command. Pull requests run the build and tests on Windows and Linux,
 followed by compatibility verification against both supported IDE endpoints.

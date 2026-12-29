@@ -1,9 +1,41 @@
 package com.ziondev.qtui.settings
 
+import com.intellij.openapi.application.Application
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.project.Project
+import io.mockk.*
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 
 class QtUiCompilerSettingsTest {
+    @Test
+    fun `service lookup uses each project container and imports application settings only once`() {
+        val application = mockk<Application>()
+        val legacy = LegacyQtUiCompilerSettings()
+        legacy.loadState(QtUiCompilerSettings.State(uicPath = "legacy-uic"))
+        val firstSettings = QtUiCompilerSettings()
+        val secondSettings = QtUiCompilerSettings()
+        val first = mockk<Project> {
+            every { getService(QtUiCompilerSettings::class.java) } returns firstSettings
+        }
+        val second = mockk<Project> {
+            every { getService(QtUiCompilerSettings::class.java) } returns secondSettings
+        }
+        mockkStatic(ApplicationManager::class)
+        try {
+            every { ApplicationManager.getApplication() } returns application
+            every { application.getService(LegacyQtUiCompilerSettings::class.java) } returns legacy
+            assertThat(QtUiCompilerSettings.getInstance(first)).isSameAs(firstSettings)
+            firstSettings.state.uicPath = "first-uic"
+            assertThat(QtUiCompilerSettings.getInstance(second)).isSameAs(secondSettings)
+            assertThat(QtUiCompilerSettings.getInstance(first).state.uicPath).isEqualTo("first-uic")
+            assertThat(secondSettings.state.uicPath).isEqualTo("legacy-uic")
+            verify(exactly = 2) { application.getService(LegacyQtUiCompilerSettings::class.java) }
+        } finally {
+            unmockkStatic(ApplicationManager::class)
+        }
+    }
+
     @Test
     fun `projects import independent copies of legacy application preferences`() {
         val legacy = QtUiCompilerSettings.State(virtualEnvironmentPath = "legacy-venv", outputPath = "generated/")

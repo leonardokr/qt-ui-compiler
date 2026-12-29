@@ -4,6 +4,7 @@ import com.ziondev.qtui.settings.QtUiCompilerSettings
 import com.ziondev.qtui.utils.NotificationHelper
 import com.ziondev.qtui.utils.PlatformUtils
 import com.ziondev.qtui.utils.PathResolver
+import com.intellij.execution.ExecutionException
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.ProcessHandlerFactory
 import com.intellij.execution.process.ProcessListener
@@ -17,6 +18,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import java.io.File
 import java.io.IOException
+import java.nio.file.InvalidPathException
 import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -57,38 +59,32 @@ class UiCompilerService(private val project: Project) {
     }
 
     private fun executeCompilation(uiFile: VirtualFile) {
-        val projectPath = project.basePath
-        if (projectPath == null) {
-            logger.warn("Cannot compile UI file: project base path is null")
-            return
-        }
-
-        val settings = QtUiCompilerSettings.getInstance()
-        val settingsState = settings.state
-
-        val uicExecutable = findUicExecutable(projectPath, settingsState)
-        if (uicExecutable == null) {
-            NotificationHelper.uicNotFound(
-                project,
-                settingsState.virtualEnvironmentPath,
-                settingsState.uicPath
-            )
-            return
-        }
-
-        val outputFile = determineOutputFile(uiFile, settingsState, projectPath, uicExecutable)
-        createOutputDirectoryIfNeeded(outputFile)
-
+        val projectPath = project.basePath ?: return
+        val settings = QtUiCompilerSettings.getInstance().state
         try {
-            val commandLine = buildCommandLine(uicExecutable, uiFile, outputFile, projectPath, settingsState)
-            executeProcess(commandLine, uiFile, outputFile)
-        } catch (e: IOException) {
-            logger.error("IO error while compiling UI file: ${uiFile.name}", e)
-            NotificationHelper.error(project, "IO error: ${e.message}")
-        } catch (e: SecurityException) {
-            logger.error("Security error while compiling UI file: ${uiFile.name}", e)
-            NotificationHelper.error(project, "Security error: ${e.message}")
+            val executable = findUicExecutable(projectPath, settings)
+            if (executable == null) {
+                NotificationHelper.uicNotFound(project, settings.virtualEnvironmentPath, settings.uicPath)
+                return
+            }
+            val output = determineOutputFile(uiFile, settings, projectPath, executable)
+            createOutputDirectoryIfNeeded(output)
+            executeProcess(buildCommandLine(executable, uiFile, output, projectPath, settings), uiFile, output)
+        } catch (exception: ExecutionException) {
+            invalidateCache()
+            compilationError(uiFile, exception)
+        } catch (exception: InvalidPathException) {
+            compilationError(uiFile, exception)
+        } catch (exception: IOException) {
+            compilationError(uiFile, exception)
+        } catch (exception: SecurityException) {
+            compilationError(uiFile, exception)
         }
+    }
+
+    private fun compilationError(uiFile: VirtualFile, exception: Exception) {
+        logger.warn("Cannot compile UI file: ${uiFile.path}", exception)
+        NotificationHelper.error(project, "Could not compile ${uiFile.name}: ${exception.message}")
     }
 
     private fun buildCommandLine(

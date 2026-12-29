@@ -81,5 +81,6 @@ kotlin {
 tasks {
     test {
         useJUnitPlatform()
+        inputs.property("uicExecutable", providers.environmentVariable("QT_UI_COMPILER_UIC").orElse(""))
     }
 }

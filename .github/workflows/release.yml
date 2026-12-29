@@ -60,12 +60,11 @@ jobs:
 
           bump="none"
 
-          if echo "$commits" | grep -qiE "^feat(\(.+\))?!:|BREAKING CHANGE"; then
-            bump="major"
-          elif echo "$commits" | grep -qiE "^feat(\(.+\))?:"; then
-            bump="minor"
-          elif echo "$commits" | grep -qiE "^fix(\(.+\))?:|^perf(\(.+\))?:|^refactor(\(.+\))?:|^build(\(.+\))?:"; then
-            bump="patch"
+          source .github/scripts/version-bump.sh
+          if [ "$latest_tag" = "v0.0.0" ]; then
+            bump=$(git log -z --format=%B HEAD | determine_version_bump)
+          else
+            bump=$(git log -z --format=%B "${latest_tag}..HEAD" | determine_version_bump)
           fi
 
           if [ "$bump" = "none" ]; then

@@ -76,7 +76,7 @@ class UiCompilerService(private val project: Project) {
             return
         }
 
-        val outputFile = determineOutputFile(uiFile, settingsState, projectPath)
+        val outputFile = determineOutputFile(uiFile, settingsState, projectPath, uicExecutable)
         createOutputDirectoryIfNeeded(outputFile)
 
         try {
@@ -291,54 +291,11 @@ class UiCompilerService(private val project: Project) {
     private fun determineOutputFile(
         uiFile: VirtualFile,
         settings: QtUiCompilerSettings.State,
-        projectPath: String
-    ): File {
-        val baseName = uiFile.nameWithoutExtension
-
-        return if (settings.outputPath.isNotEmpty()) {
-            resolveCustomOutputPath(settings.outputPath, baseName, projectPath)
-        } else {
-            getDefaultOutputFile(uiFile, baseName)
-        }
-    }
-
-    /**
-     * Resolves custom output path with pattern support.
-     * Supports:
-     * - $1 placeholder for base filename
-     * - Directory paths (ending with / or \)
-     * - Direct file paths
-     */
-    private fun resolveCustomOutputPath(outputPattern: String, baseName: String, projectPath: String): File {
-        val resolvedPath = when {
-            // Pattern with $1 placeholder
-            outputPattern.contains("$") -> outputPattern.replace("\$1", baseName)
-
-            // Directory path
-            isDirectoryPath(outputPattern) -> Paths.get(outputPattern, "$baseName.py").toString()
-
-            // File path without .py extension
-            !outputPattern.lowercase().endsWith(".py") -> Paths.get(outputPattern, "$baseName.py").toString()
-
-            // Direct file path with .py extension
-            else -> outputPattern
-        }
-
-        return makeAbsolute(File(resolvedPath), projectPath)
-    }
-
-    private fun isDirectoryPath(path: String): Boolean {
-        return path.endsWith("/") || path.endsWith("\\") || File(path).isDirectory
-    }
-
-    private fun getDefaultOutputFile(uiFile: VirtualFile, baseName: String): File {
-        val uiFilePath = Paths.get(uiFile.path)
-        return File(uiFilePath.parent.toString(), "$baseName.py")
-    }
-
-    private fun makeAbsolute(file: File, projectPath: String): File {
-        return if (file.isAbsolute) file else File(projectPath, file.path)
-    }
+        projectPath: String,
+        uicExecutable: String
+    ): File = CompilationOutput.resolve(
+        Paths.get(uiFile.path), settings.outputPath, Paths.get(projectPath), uicExecutable
+    ).toFile()
 
     // ============================================================
     // Path Utilities

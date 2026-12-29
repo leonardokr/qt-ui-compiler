@@ -120,7 +120,7 @@ class UiCompilerService(private val project: Project) : Disposable {
     private fun buildCommandLine(
         executable: String, input: Path, output: Path, projectPath: String, settings: QtUiCompilerSettings.State
     ): GeneralCommandLine {
-        val commandLine = GeneralCommandLine(executable)
+        val commandLine = GeneralCommandLine(UicCommand.resolve(executable))
             .withParameters("-o", output.toString(), input.toString())
             .withWorkDirectory(projectPath)
         if (settings.virtualEnvironmentPath.isNotBlank()) {

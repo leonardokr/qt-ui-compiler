@@ -29,7 +29,7 @@ class RealUicIntegrationTest {
         val temporary = Files.createTempFile(project, ".qt-ui-", ".tmp")
         CompilerProcessRunner().use { runner ->
             val result = runner.run {
-                GeneralCommandLine(executable).withParameters("-o", temporary.toString(), input.toString()).createProcess()
+                GeneralCommandLine(UicCommand.resolve(executable)).withParameters("-o", temporary.toString(), input.toString()).createProcess()
             }
             assertThat(result.exitCode).withFailMessage("%s", result.stderr).isZero()
             CompilationOutput.publish(temporary, output)
@@ -47,7 +47,7 @@ class RealUicIntegrationTest {
         val temporary = Files.createTempFile(root, ".qt-ui-", ".tmp")
         CompilerProcessRunner().use { runner ->
             val result = runner.run {
-                GeneralCommandLine(executable).withParameters("-o", temporary.toString(), input.toString()).createProcess()
+                GeneralCommandLine(UicCommand.resolve(executable)).withParameters("-o", temporary.toString(), input.toString()).createProcess()
             }
             assertThat(result.exitCode).isNotZero()
             assertThat(result.stderr).isNotBlank()

@@ -9,6 +9,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.util.concurrency.AppExecutorUtil
+import com.ziondev.qtui.QtUiCompilerBundle
 import com.ziondev.qtui.settings.QtUiCompilerSettings
 import com.ziondev.qtui.utils.NotificationHelper
 import com.ziondev.qtui.utils.PathResolver
@@ -60,7 +61,7 @@ class UiCompilerService(private val project: Project) : Disposable {
             val input = Paths.get(uiFile.path).toAbsolutePath().normalize()
             val output = CompilationOutput.resolve(input, settings.outputPath, Paths.get(projectPath), executable)
             if (output == input || (Files.exists(output) && Files.isSameFile(input, output))) {
-                throw IOException("The output path must differ from the input UI file")
+                throw IOException(QtUiCompilerBundle.message("notification.error.output.sameAsInput"))
             }
             Files.createDirectories(output.parent)
             temporary = Files.createTempFile(output.parent, ".qt-ui-", ".${output.fileName.toString().substringAfterLast('.', "tmp")}")
@@ -71,11 +72,11 @@ class UiCompilerService(private val project: Project) : Disposable {
             if (!isCurrent(ticket)) return
             if (result.timedOut) {
                 logger.warn("UIC process timed out for ${uiFile.path}")
-                NotificationHelper.error(project, "Compilation timed out after 30 seconds")
+                NotificationHelper.error(project, QtUiCompilerBundle.message("notification.error.timeout", 30))
             } else if (result.exitCode != 0) {
                 val details = result.stderr.ifBlank { result.stdout }
                 logger.warn("UIC failed for ${uiFile.path}: $details")
-                NotificationHelper.compilationFailed(project, uiFile.name, result.exitCode)
+                NotificationHelper.compilationFailed(project, uiFile.name, result.exitCode, details)
             } else {
                 val completedOutput = temporary
                 if (ticket.publish { CompilationOutput.publish(completedOutput, output) } && isActive()) {
@@ -110,7 +111,9 @@ class UiCompilerService(private val project: Project) : Disposable {
     private fun compilationError(uiFile: VirtualFile, ticket: CompilationQueue.Ticket, exception: Exception) {
         logger.warn("Cannot compile UI file: ${uiFile.path}", exception)
         if (isCurrent(ticket)) {
-            NotificationHelper.error(project, "Could not compile ${uiFile.name}: ${exception.message}")
+            NotificationHelper.error(project, QtUiCompilerBundle.message(
+                "notification.error.compilation.exception", uiFile.name, exception.message.orEmpty()
+            ))
         }
     }
 

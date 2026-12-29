@@ -3,6 +3,7 @@ package com.ziondev.qtui.utils
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.text.StringUtil
 import com.ziondev.qtui.QtUiCompilerBundle
 
 /**
@@ -28,7 +29,7 @@ object NotificationHelper {
         val group = NotificationGroupManager.getInstance().getNotificationGroup(NOTIFICATION_GROUP_ID)
         val notification = group?.createNotification(
             QtUiCompilerBundle.message("notification.title"),
-            content,
+            StringUtil.escapeXmlEntities(content),
             type
         )
 
@@ -73,8 +74,9 @@ object NotificationHelper {
     /**
      * Shows an error notification for failed compilation.
      */
-    fun compilationFailed(project: Project, fileName: String, exitCode: Int) {
-        error(project, QtUiCompilerBundle.message("notification.error.compilation.failed", fileName, exitCode))
+    fun compilationFailed(project: Project, fileName: String, exitCode: Int, details: String = "") {
+        val message = QtUiCompilerBundle.message("notification.error.compilation.failed", fileName, exitCode)
+        error(project, if (details.isBlank()) message else "$message\n${details.takeLast(2_000)}")
     }
 
     /**

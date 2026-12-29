@@ -5,7 +5,7 @@ import org.jetbrains.annotations.PropertyKey
 
 private const val BUNDLE = "messages.QtUiCompilerBundle"
 
-object QtUiCompilerBundle : DynamicBundle(BUNDLE) {
+object QtUiCompilerBundle : DynamicBundle(QtUiCompilerBundle::class.java, BUNDLE) {
 
     @Suppress("SpreadOperator")
     @JvmStatic

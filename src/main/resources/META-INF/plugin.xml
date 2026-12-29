@@ -31,7 +31,7 @@
     <resource-bundle>messages.QtUiCompilerBundle</resource-bundle>
 
     <extensions defaultExtensionNs="com.intellij">
-        <applicationConfigurable 
+        <projectConfigurable
             parentId="tools" 
             instance="com.ziondev.qtui.settings.QtUiCompilerConfigurable"
             id="com.ziondev.qtui.settings.QtUiCompilerConfigurable"

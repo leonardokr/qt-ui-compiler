@@ -40,7 +40,7 @@ class UiCompilerService(private val project: Project) : Disposable {
 
     fun compileUiFile(uiFile: VirtualFile) {
         if (!isActive() || !uiFile.isValid || uiFile.isDirectory) return
-        val settings = QtUiCompilerSettings.getInstance().state.copy()
+        val settings = QtUiCompilerSettings.getInstance(project).state.copy()
         queue.submit(uiFile.path) { ticket -> executeCompilation(uiFile, settings, ticket) }
     }
 

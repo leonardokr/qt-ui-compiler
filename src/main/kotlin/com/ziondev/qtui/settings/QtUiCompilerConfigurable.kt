@@ -1,7 +1,6 @@
 package com.ziondev.qtui.settings
 
 import com.intellij.openapi.options.BoundConfigurable
-import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.Project
 import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.bindText
@@ -12,7 +11,7 @@ import com.ziondev.qtui.utils.SettingsValidator
 
 class QtUiCompilerConfigurable(private val project: Project) : BoundConfigurable(QtUiCompilerBundle.message("settings.displayName")) {
 
-    private val settings = QtUiCompilerSettings.getInstance()
+    private val settings = QtUiCompilerSettings.getInstance(project)
 
     override fun createPanel() = panel {
         row {
@@ -81,13 +80,6 @@ class QtUiCompilerConfigurable(private val project: Project) : BoundConfigurable
         SettingsValidator.validateUicPath(path, project.basePath, settings.state.useRelativePaths)
 
     private fun invalidateUicCache() {
-        val openProjects = ProjectManager.getInstance().openProjects
-        for (project in openProjects) {
-            try {
-                UiCompilerService.getInstance(project).invalidateCache()
-            } catch (_: Exception) {
-                // Project might not have the service initialized yet
-            }
-        }
+        if (!project.isDisposed) UiCompilerService.getInstance(project).invalidateCache()
     }
 }

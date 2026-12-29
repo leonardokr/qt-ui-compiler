@@ -54,6 +54,9 @@ The plugin can be installed via the JetBrains Marketplace within any compatible 
 
 Settings are located under **Settings/Preferences | Tools | Qt UI Compiler**.
 
+Settings belong to the selected project. Existing application preferences are
+copied into each project on first use; later changes affect only that project.
+
 ### Environment Settings
 
 - **Virtual Environment Path:** Specify the path to the project's virtual environment (default: `.venv`).

@@ -17,7 +17,7 @@ class UiFileChangeListener(private val project: Project) : BulkFileListener {
 
     override fun after(events: MutableList<out VFileEvent>) {
         if (project.isDisposed) return
-        val settings = QtUiCompilerSettings.getInstance()
+        val settings = QtUiCompilerSettings.getInstance(project)
         if (!settings.state.autoCompileEnabled) return
 
         val seen = mutableSetOf<String>()

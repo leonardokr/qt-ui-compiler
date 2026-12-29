@@ -21,7 +21,7 @@ class QtUiCompilerConfigurableTest {
     fun setUp() {
         mockkObject(QtUiCompilerBundle, QtUiCompilerSettings.Companion)
         every { QtUiCompilerBundle.message("settings.displayName") } returns "Qt UI Compiler"
-        every { QtUiCompilerSettings.getInstance() } returns QtUiCompilerSettings()
+        every { QtUiCompilerSettings.getInstance(any()) } returns QtUiCompilerSettings()
     }
 
     @AfterEach

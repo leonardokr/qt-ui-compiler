@@ -24,7 +24,7 @@ class UiFileChangeListenerTest {
     fun setUp() {
         mockkObject(QtUiCompilerSettings.Companion, UiCompilerService.Companion)
         mockkStatic("com.intellij.openapi.project.ProjectUtil")
-        every { QtUiCompilerSettings.getInstance() } returns settings
+        every { QtUiCompilerSettings.getInstance(project) } returns settings
         every { UiCompilerService.getInstance(project) } returns compiler
         every { project.isDisposed } returns false
         every { project.guessProjectDir() } returns root

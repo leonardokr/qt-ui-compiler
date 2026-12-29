@@ -30,9 +30,9 @@ object UiFileDetector {
      * @return true if the file matches UI file criteria.
      */
     fun isUiFile(file: VirtualFile?, project: Project? = null): Boolean {
-        if (file == null || file.isDirectory) return false
+        if (file == null || file.isDirectory || project == null) return false
 
-        val settings = QtUiCompilerSettings.getInstance()
+        val settings = QtUiCompilerSettings.getInstance(project)
         val rawPattern = settings.state.uiFilePattern.trim()
 
         // Fast path: use extension check for default or empty pattern

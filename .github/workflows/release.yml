@@ -21,10 +21,10 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
@@ -104,9 +104,9 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         run: ./gradlew buildPlugin -PpluginVersion=${{ steps.version.outputs.new_version }}
 
-      - name: Run Tests
+      - name: Run Tests and Verify Compatibility
         if: steps.version.outputs.skip != 'true'
-        run: ./gradlew test
+        run: ./gradlew test verifyPluginProjectConfiguration verifyPluginStructure verifyPlugin -PpluginVersion=${{ steps.version.outputs.new_version }}
 
       - name: Generate changelog
         if: steps.version.outputs.skip != 'true'

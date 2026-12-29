@@ -30,6 +30,8 @@ Works with all JetBrains IDEs:
 - **Rider**
 - And other IntelliJ-based IDEs
 
+Supported platform versions: **2024.2 through 2026.3**.
+
 ## Features
 
 - **Automatic Compilation:** Detects modifications in `.ui` files and generates the corresponding output files instantly upon saving.
@@ -79,7 +81,7 @@ If you're using Qt with C++, the plugin will automatically detect the native `ui
 
 ### Prerequisites
 
-- Java 17
+- JDK 21 (set `JAVA_HOME` to its installation directory)
 - Gradle (provided via wrapper)
 
 ### Build Steps
@@ -96,6 +98,20 @@ The resulting ZIP file will be located in `build/distributions/`.
 ```bash
 ./gradlew test
 ```
+
+### Compatibility Verification
+
+The plugin compiles against IntelliJ IDEA Community 2024.2 with Java 21 and
+Kotlin language/API 1.9 to preserve compatibility with the oldest supported platform.
+Kotlin Gradle plugin 2.3.21 retains support for this language level; Kotlin 2.4
+removes it. The wrapper uses Gradle 9.3.0, which is supported by Kotlin 2.3.21.
+The Plugin Verifier checks both 2024.2 and 2026.3 using their bundled runtimes:
+
+```bash
+./gradlew verifyPluginProjectConfiguration verifyPluginStructure verifyPlugin
+```
+
+On Windows, use `gradlew.bat` in place of `./gradlew`.
 
 ## License
 

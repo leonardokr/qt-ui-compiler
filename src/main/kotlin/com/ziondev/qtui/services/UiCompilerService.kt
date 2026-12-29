@@ -1,303 +1,184 @@
 package com.ziondev.qtui.services
 
-import com.ziondev.qtui.settings.QtUiCompilerSettings
-import com.ziondev.qtui.utils.NotificationHelper
-import com.ziondev.qtui.utils.PlatformUtils
-import com.ziondev.qtui.utils.PathResolver
 import com.intellij.execution.ExecutionException
 import com.intellij.execution.configurations.GeneralCommandLine
-import com.intellij.execution.process.ProcessHandlerFactory
-import com.intellij.execution.process.ProcessListener
-import com.intellij.execution.process.ProcessEvent
-import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.util.concurrency.AppExecutorUtil
+import com.ziondev.qtui.settings.QtUiCompilerSettings
+import com.ziondev.qtui.utils.NotificationHelper
+import com.ziondev.qtui.utils.PathResolver
+import com.ziondev.qtui.utils.PlatformUtils
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.nio.file.InvalidPathException
+import java.nio.file.Path
 import java.nio.file.Paths
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
+import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 @Service(Service.Level.PROJECT)
-class UiCompilerService(private val project: Project) {
-
+class UiCompilerService(private val project: Project) : Disposable {
     private val logger = Logger.getInstance(UiCompilerService::class.java)
-
-    /**
-     * Cache for the UIC executable path.
-     * Invalidated when settings change or when the cached executable no longer exists.
-     */
+    private val disposed = AtomicBoolean(false)
+    private val queue = CompilationQueue(AppExecutorUtil.createBoundedApplicationPoolExecutor("Qt UI Compiler", 1))
+    private val runner = CompilerProcessRunner()
     private val cachedUicExecutable = AtomicReference<CachedExecutable?>(null)
 
-    private data class CachedExecutable(
-        val path: String,
-        val settingsHash: Int
-    )
+    private data class CachedExecutable(val path: String, val settingsKey: List<String>)
 
     companion object {
-        /** Default timeout for UIC process execution in seconds. */
-        private const val DEFAULT_PROCESS_TIMEOUT_SECONDS = 30L
-
-        /** Timeout for checking if executable exists in PATH. */
-        private const val EXECUTABLE_CHECK_TIMEOUT_SECONDS = 1L
-
-        fun getInstance(project: Project): UiCompilerService {
-            return project.getService(UiCompilerService::class.java)
-        }
+        fun getInstance(project: Project): UiCompilerService = project.getService(UiCompilerService::class.java)
     }
 
     fun compileUiFile(uiFile: VirtualFile) {
-        ApplicationManager.getApplication().executeOnPooledThread {
-            executeCompilation(uiFile)
-        }
+        if (!isActive() || !uiFile.isValid || uiFile.isDirectory) return
+        val settings = QtUiCompilerSettings.getInstance().state.copy()
+        queue.submit(uiFile.path) { ticket -> executeCompilation(uiFile, settings, ticket) }
     }
 
-    private fun executeCompilation(uiFile: VirtualFile) {
+    private fun executeCompilation(
+        uiFile: VirtualFile,
+        settings: QtUiCompilerSettings.State,
+        ticket: CompilationQueue.Ticket
+    ) {
+        if (!isActive() || !uiFile.isValid) return
         val projectPath = project.basePath ?: return
-        val settings = QtUiCompilerSettings.getInstance().state
+        var temporary: Path? = null
         try {
             val executable = findUicExecutable(projectPath, settings)
             if (executable == null) {
-                NotificationHelper.uicNotFound(project, settings.virtualEnvironmentPath, settings.uicPath)
+                if (isCurrent(ticket)) NotificationHelper.uicNotFound(project, settings.virtualEnvironmentPath, settings.uicPath)
                 return
             }
-            val output = determineOutputFile(uiFile, settings, projectPath, executable)
-            createOutputDirectoryIfNeeded(output)
-            executeProcess(buildCommandLine(executable, uiFile, output, projectPath, settings), uiFile, output)
+            val input = Paths.get(uiFile.path).toAbsolutePath().normalize()
+            val output = CompilationOutput.resolve(input, settings.outputPath, Paths.get(projectPath), executable)
+            if (output == input || (Files.exists(output) && Files.isSameFile(input, output))) {
+                throw IOException("The output path must differ from the input UI file")
+            }
+            Files.createDirectories(output.parent)
+            temporary = Files.createTempFile(output.parent, ".qt-ui-", ".${output.fileName.toString().substringAfterLast('.', "tmp")}")
+            if (!isCurrent(ticket)) return
+
+            val commandLine = buildCommandLine(executable, input, temporary, projectPath, settings)
+            val result = runner.run { commandLine.createProcess() }
+            if (!isCurrent(ticket)) return
+            if (result.timedOut) {
+                logger.warn("UIC process timed out for ${uiFile.path}")
+                NotificationHelper.error(project, "Compilation timed out after 30 seconds")
+            } else if (result.exitCode != 0) {
+                val details = result.stderr.ifBlank { result.stdout }
+                logger.warn("UIC failed for ${uiFile.path}: $details")
+                NotificationHelper.compilationFailed(project, uiFile.name, result.exitCode)
+            } else {
+                val completedOutput = temporary
+                if (ticket.publish { CompilationOutput.publish(completedOutput, output) } && isActive()) {
+                    LocalFileSystem.getInstance().refreshNioFiles(listOf(output), true, false, null)
+                    NotificationHelper.compilationSuccess(project, uiFile.name, output.fileName.toString())
+                }
+            }
         } catch (exception: ExecutionException) {
             invalidateCache()
-            compilationError(uiFile, exception)
+            compilationError(uiFile, ticket, exception)
         } catch (exception: InvalidPathException) {
-            compilationError(uiFile, exception)
+            compilationError(uiFile, ticket, exception)
         } catch (exception: IOException) {
-            compilationError(uiFile, exception)
+            compilationError(uiFile, ticket, exception)
         } catch (exception: SecurityException) {
-            compilationError(uiFile, exception)
-        }
-    }
-
-    private fun compilationError(uiFile: VirtualFile, exception: Exception) {
-        logger.warn("Cannot compile UI file: ${uiFile.path}", exception)
-        NotificationHelper.error(project, "Could not compile ${uiFile.name}: ${exception.message}")
-    }
-
-    private fun buildCommandLine(
-        uicExecutable: String,
-        uiFile: VirtualFile,
-        outputFile: File,
-        projectPath: String,
-        settings: QtUiCompilerSettings.State
-    ): GeneralCommandLine {
-        val commandLine = GeneralCommandLine()
-            .withExePath(uicExecutable)
-            .withParameters("-o", outputFile.absolutePath, uiFile.path)
-            .withWorkDirectory(projectPath)
-
-        if (settings.virtualEnvironmentPath.isNotEmpty()) {
-            configureVirtualEnvironment(commandLine, settings, projectPath)
-        }
-
-        return commandLine
-    }
-
-    private fun configureVirtualEnvironment(
-        commandLine: GeneralCommandLine,
-        settings: QtUiCompilerSettings.State,
-        projectPath: String
-    ) {
-        val venvPath = resolvePath(settings.virtualEnvironmentPath, projectPath, settings.useRelativePaths)
-
-        commandLine.withEnvironment("VIRTUAL_ENV", venvPath)
-
-        val currentPath = System.getenv(PlatformUtils.pathEnvVar) ?: ""
-        val venvBin = Paths.get(venvPath, PlatformUtils.scriptsDir).toString()
-        commandLine.withEnvironment(PlatformUtils.pathEnvVar, "$venvBin${File.pathSeparator}$currentPath")
-    }
-
-    private fun executeProcess(commandLine: GeneralCommandLine, uiFile: VirtualFile, outputFile: File) {
-        val processHandler = ProcessHandlerFactory.getInstance()
-            .createColoredProcessHandler(commandLine)
-
-        processHandler.addProcessListener(object : ProcessListener {
-            override fun processTerminated(event: ProcessEvent) {
-                handleProcessTermination(event, uiFile, outputFile)
-            }
-
-            override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
-                logger.info("UIC output: ${event.text}")
-            }
-        })
-
-        processHandler.startNotify()
-
-        // Wait for process with timeout to prevent hanging
-        val finished = processHandler.waitFor(DEFAULT_PROCESS_TIMEOUT_SECONDS * 1000)
-        if (!finished) {
-            processHandler.destroyProcess()
-            logger.error("UIC process timed out after $DEFAULT_PROCESS_TIMEOUT_SECONDS seconds for file: ${uiFile.name}")
-            NotificationHelper.error(project, "Compilation timed out after $DEFAULT_PROCESS_TIMEOUT_SECONDS seconds")
-        }
-    }
-
-    private fun handleProcessTermination(event: ProcessEvent, uiFile: VirtualFile, outputFile: File) {
-        if (event.exitCode == 0) {
-            NotificationHelper.compilationSuccess(project, uiFile.name, outputFile.name)
-            refreshOutputFile(outputFile)
-        } else {
-            NotificationHelper.compilationFailed(project, uiFile.name, event.exitCode)
-        }
-    }
-
-    private fun refreshOutputFile(outputFile: File) {
-        LocalFileSystem.getInstance().refreshNioFiles(listOf(outputFile.toPath()), true, false, null)
-    }
-
-    private fun createOutputDirectoryIfNeeded(outputFile: File) {
-        outputFile.parentFile?.let { parentDir ->
-            if (!parentDir.exists()) {
-                if (!parentDir.mkdirs()) {
-                    logger.warn("Failed to create output directory: ${parentDir.absolutePath}")
+            compilationError(uiFile, ticket, exception)
+        } catch (_: CancellationException) {
+            // Superseded or disposed project work must not notify the user.
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            temporary?.let {
+                try {
+                    Files.deleteIfExists(it)
+                } catch (exception: IOException) {
+                    logger.warn("Cannot remove temporary UIC output: $it", exception)
                 }
             }
         }
     }
 
-    // ============================================================
-    // UIC Executable Resolution
-    // ============================================================
+    private fun compilationError(uiFile: VirtualFile, ticket: CompilationQueue.Ticket, exception: Exception) {
+        logger.warn("Cannot compile UI file: ${uiFile.path}", exception)
+        if (isCurrent(ticket)) {
+            NotificationHelper.error(project, "Could not compile ${uiFile.name}: ${exception.message}")
+        }
+    }
+
+    private fun buildCommandLine(
+        executable: String, input: Path, output: Path, projectPath: String, settings: QtUiCompilerSettings.State
+    ): GeneralCommandLine {
+        val commandLine = GeneralCommandLine(executable)
+            .withParameters("-o", output.toString(), input.toString())
+            .withWorkDirectory(projectPath)
+        if (settings.virtualEnvironmentPath.isNotBlank()) {
+            val venv = PathResolver.resolve(settings.virtualEnvironmentPath, projectPath, settings.useRelativePaths).toAbsolutePath()
+            commandLine.withEnvironment("VIRTUAL_ENV", venv.toString())
+            val currentPath = System.getenv(PlatformUtils.pathEnvVar).orEmpty()
+            commandLine.withEnvironment(PlatformUtils.pathEnvVar, "${venv.resolve(PlatformUtils.scriptsDir)}${File.pathSeparator}$currentPath")
+        }
+        return commandLine
+    }
 
     private fun findUicExecutable(projectPath: String, settings: QtUiCompilerSettings.State): String? {
-        // Check cache first
-        val cached = cachedUicExecutable.get()
-        val currentSettingsHash = computeSettingsHash(settings, projectPath)
-
-        if (cached != null && cached.settingsHash == currentSettingsHash) {
-            // Verify cached executable still exists
-            if (File(cached.path).exists() || isSystemCommand(cached.path)) {
-                return cached.path
-            }
+        val key = listOf(settings.virtualEnvironmentPath, settings.uicPath, settings.useRelativePaths.toString(), projectPath)
+        cachedUicExecutable.get()?.let { cached ->
+            if (cached.settingsKey == key && isExecutable(cached.path)) return cached.path
         }
-
-        // Find executable
         val executable = resolveUicExecutable(projectPath, settings)
-
-        // Update cache
-        if (executable != null) {
-            cachedUicExecutable.set(CachedExecutable(executable, currentSettingsHash))
-        } else {
-            cachedUicExecutable.set(null)
-        }
-
+        cachedUicExecutable.set(executable?.let { CachedExecutable(it, key) })
         return executable
     }
 
-    private fun computeSettingsHash(settings: QtUiCompilerSettings.State, projectPath: String): Int {
-        return listOf(
-            settings.virtualEnvironmentPath,
-            settings.uicPath,
-            settings.useRelativePaths.toString(),
-            projectPath
-        ).hashCode()
-    }
-
-    private fun isSystemCommand(path: String): Boolean {
-        return !path.contains(File.separator) && !path.contains("/")
-    }
-
     private fun resolveUicExecutable(projectPath: String, settings: QtUiCompilerSettings.State): String? {
-        // 1. Try custom UIC path if specified
-        if (settings.uicPath.isNotEmpty()) {
-            val customPath = resolvePath(settings.uicPath, projectPath, settings.useRelativePaths)
-            if (File(customPath).exists()) {
-                return customPath
+        if (settings.uicPath.isNotBlank()) {
+            val custom = PathResolver.resolve(settings.uicPath, projectPath, settings.useRelativePaths).toAbsolutePath().toString()
+            if (isExecutable(custom)) return custom
+        }
+        if (settings.virtualEnvironmentPath.isNotBlank()) {
+            val venv = PathResolver.resolve(settings.virtualEnvironmentPath, projectPath, settings.useRelativePaths).toAbsolutePath().toString()
+            val candidates = PlatformUtils.getPyQt6Paths(venv) + PlatformUtils.getPySide6Paths(venv) +
+                PlatformUtils.getPyQt5Paths(venv) + PlatformUtils.getPySide2Paths(venv)
+            candidates.firstOrNull(::isExecutable)?.let { return it }
+        }
+        val directories = System.getenv(PlatformUtils.pathEnvVar).orEmpty().split(File.pathSeparator)
+            .filter { it.isNotBlank() }.map { it.trim('"') }
+        val extensions = if (PlatformUtils.isWindows) {
+            listOf("") + (System.getenv("PATHEXT") ?: ".EXE;.CMD;.BAT;.COM").split(';').filter { it.isNotBlank() }
+        } else listOf("")
+        for (name in PlatformUtils.systemExecutables) {
+            for (directory in directories) {
+                for (extension in extensions) {
+                    val candidate = Paths.get(directory, name + extension).toAbsolutePath().toString()
+                    if (isExecutable(candidate)) return candidate
+                }
             }
         }
-
-        // 2. Try virtual environment paths
-        val venvPath = resolvePath(settings.virtualEnvironmentPath, projectPath, settings.useRelativePaths)
-
-        val venvExecutable = findExecutableInVenv(venvPath)
-        if (venvExecutable != null) {
-            return venvExecutable
-        }
-
-        // 3. Try system PATH
-        return findExecutableInSystemPath()
+        return null
     }
 
-    private fun findExecutableInVenv(venvPath: String): String? {
-        // Try Qt6 bindings first, then Qt5
-        val allPaths = listOf(
-            PlatformUtils.getPyQt6Paths(venvPath),
-            PlatformUtils.getPySide6Paths(venvPath),
-            PlatformUtils.getPyQt5Paths(venvPath),
-            PlatformUtils.getPySide2Paths(venvPath)
-        ).flatten()
-
-        return allPaths.firstOrNull { File(it).exists() }
+    private fun isExecutable(path: String): Boolean = File(path).let {
+        it.isFile && (PlatformUtils.isWindows || it.canExecute())
     }
 
-    private fun findExecutableInSystemPath(): String? {
-        return PlatformUtils.systemExecutables.firstOrNull { isExecutableInPath(it) }
-    }
+    private fun isActive(): Boolean = !disposed.get() && !project.isDisposed
+    private fun isCurrent(ticket: CompilationQueue.Ticket): Boolean = isActive() && ticket.isCurrent()
 
-    private fun isExecutableInPath(executable: String): Boolean {
-        val checkCommand = listOf(PlatformUtils.whichCommand, executable)
+    fun invalidateCache() { cachedUicExecutable.set(null) }
 
-        return try {
-            val process = ProcessBuilder(checkCommand).start()
-            val finished = process.waitFor(EXECUTABLE_CHECK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                false
-            } else {
-                process.exitValue() == 0
-            }
-        } catch (e: IOException) {
-            logger.debug("IO error checking executable '$executable' in PATH: ${e.message}")
-            false
-        } catch (e: InterruptedException) {
-            logger.debug("Interrupted while checking executable '$executable' in PATH")
-            Thread.currentThread().interrupt()
-            false
-        } catch (e: SecurityException) {
-            logger.debug("Security error checking executable '$executable' in PATH: ${e.message}")
-            false
-        }
-    }
-
-    // ============================================================
-    // Output File Resolution
-    // ============================================================
-
-    private fun determineOutputFile(
-        uiFile: VirtualFile,
-        settings: QtUiCompilerSettings.State,
-        projectPath: String,
-        uicExecutable: String
-    ): File = CompilationOutput.resolve(
-        Paths.get(uiFile.path), settings.outputPath, Paths.get(projectPath), uicExecutable
-    ).toFile()
-
-    // ============================================================
-    // Path Utilities
-    // ============================================================
-
-    private fun resolvePath(path: String, projectPath: String, useRelative: Boolean): String {
-        return PathResolver.resolve(path, projectPath, useRelative).toString()
-    }
-
-    /**
-     * Invalidates the cached UIC executable.
-     * Call this when settings change.
-     */
-    fun invalidateCache() {
-        cachedUicExecutable.set(null)
+    override fun dispose() {
+        disposed.set(true)
+        queue.close()
+        runner.close()
+        invalidateCache()
     }
 }

@@ -3,6 +3,9 @@ package com.ziondev.qtui.services
 import com.intellij.execution.ExecutionException
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.roots.ProjectFileIndex
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
@@ -14,6 +17,7 @@ import com.ziondev.qtui.settings.QtUiCompilerSettings
 import com.ziondev.qtui.utils.NotificationHelper
 import com.ziondev.qtui.utils.PathResolver
 import com.ziondev.qtui.utils.PlatformUtils
+import com.ziondev.qtui.utils.UiFileDetector
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -44,19 +48,91 @@ class UiCompilerService(private val project: Project) : Disposable {
         queue.submit(uiFile.path) { ticket -> executeCompilation(uiFile, settings, ticket) }
     }
 
+    fun compileUiFiles(roots: List<VirtualFile>) {
+        if (!isActive()) return
+        val settings = QtUiCompilerSettings.getInstance(project).state.copy()
+        val scope = roots.distinctBy { it.path }.toList()
+        queue.submit("batch:" + scope.joinToString("|") { it.path }) { ticket ->
+            try {
+                executeBatch(scope, settings, ticket)
+            } catch (_: CancellationException) {
+                // A newer request or project disposal superseded this batch.
+            } catch (exception: IOException) {
+                batchError(ticket, exception)
+            } catch (exception: InvalidPathException) {
+                batchError(ticket, exception)
+            } catch (exception: SecurityException) {
+                batchError(ticket, exception)
+            }
+        }
+    }
+
+    private fun batchError(ticket: CompilationQueue.Ticket, exception: Exception) {
+        logger.warn("Cannot compile selected UI files", exception)
+        if (isCurrent(ticket)) NotificationHelper.error(project,
+            QtUiCompilerBundle.message("notification.batch.error", exception.message.orEmpty()))
+    }
+
+    private fun executeBatch(
+        roots: List<VirtualFile>, settings: QtUiCompilerSettings.State, ticket: CompilationQueue.Ticket
+    ) {
+        if (!isCurrent(ticket)) return
+        val projectPath = project.basePath ?: return
+        val venv = settings.virtualEnvironmentPath.takeIf { it.isNotBlank() }?.let {
+            PathResolver.resolve(it, projectPath, settings.useRelativePaths).toAbsolutePath().normalize()
+        }
+        val files = ReadAction.compute<List<VirtualFile>, RuntimeException> {
+            val index = ProjectFileIndex.getInstance(project)
+            UiFileCollector.collect(roots,
+                matches = { UiFileDetector.matches(it, settings.uiFilePattern, project) },
+                excluded = {
+                    index.isExcluded(it) || index.isUnderIgnored(it) ||
+                        (venv != null && Paths.get(it.path).toAbsolutePath().normalize().startsWith(venv))
+                },
+                checkCanceled = { if (!isCurrent(ticket)) throw CancellationException() }
+            )
+        }
+        if (!isCurrent(ticket)) return
+        if (files.isEmpty()) {
+            NotificationHelper.info(project, QtUiCompilerBundle.message("notification.batch.empty"))
+            return
+        }
+        val executable = findUicExecutable(projectPath, settings)
+        if (executable == null) {
+            NotificationHelper.uicNotFound(project, settings.virtualEnvironmentPath, settings.uicPath)
+            return
+        }
+        val inputs = files.map { Paths.get(it.path).toAbsolutePath().normalize() }
+        val outputs = inputs.map { CompilationOutput.resolve(it, settings.outputPath, Paths.get(projectPath), executable) }
+        val conflicts = UiFileCollector.conflictingOutputs(inputs, outputs)
+        val results = files.mapIndexed { index, file ->
+            if (outputs[index] in conflicts) {
+                UiCompilationResult(CompilationStatus.FAILED, QtUiCompilerBundle.message("notification.batch.collision", file.name))
+            } else executeCompilation(file, settings, ticket, notify = false, executableOverride = executable)
+        }
+        if (!isCurrent(ticket)) return
+        val summary = CompilationSummary.from(results)
+        val message = QtUiCompilerBundle.message("notification.batch.summary", summary.succeeded, summary.failed, summary.skipped, files.size)
+        val details = results.filter { it.status == CompilationStatus.FAILED }.take(3).joinToString("\n") { it.detail.take(500) }
+        NotificationHelper.show(project, if (details.isBlank()) message else "$message\n$details",
+            if (summary.failed > 0) NotificationType.WARNING else NotificationType.INFORMATION)
+    }
+
     private fun executeCompilation(
         uiFile: VirtualFile,
         settings: QtUiCompilerSettings.State,
-        ticket: CompilationQueue.Ticket
-    ) {
-        if (!isActive() || !uiFile.isValid) return
-        val projectPath = project.basePath ?: return
+        ticket: CompilationQueue.Ticket,
+        notify: Boolean = true,
+        executableOverride: String? = null
+    ): UiCompilationResult {
+        if (!isCurrent(ticket) || !uiFile.isValid) return UiCompilationResult(CompilationStatus.SKIPPED)
+        val projectPath = project.basePath ?: return UiCompilationResult(CompilationStatus.SKIPPED)
         var temporary: Path? = null
-        try {
-            val executable = findUicExecutable(projectPath, settings)
+        return try {
+            val executable = executableOverride ?: findUicExecutable(projectPath, settings)
             if (executable == null) {
-                if (isCurrent(ticket)) NotificationHelper.uicNotFound(project, settings.virtualEnvironmentPath, settings.uicPath)
-                return
+                val detail = QtUiCompilerBundle.message("notification.error.uic.not.found", settings.virtualEnvironmentPath, settings.uicPath)
+                return failure(ticket, detail, notify)
             }
             val input = Paths.get(uiFile.path).toAbsolutePath().normalize()
             val output = CompilationOutput.resolve(input, settings.outputPath, Paths.get(projectPath), executable)
@@ -65,38 +141,41 @@ class UiCompilerService(private val project: Project) : Disposable {
             }
             Files.createDirectories(output.parent)
             temporary = Files.createTempFile(output.parent, ".qt-ui-", ".${output.fileName.toString().substringAfterLast('.', "tmp")}")
-            if (!isCurrent(ticket)) return
+            if (!isCurrent(ticket)) return UiCompilationResult(CompilationStatus.SKIPPED)
 
             val commandLine = buildCommandLine(executable, input, temporary, projectPath, settings)
             val result = runner.run { commandLine.createProcess() }
-            if (!isCurrent(ticket)) return
+            if (!isCurrent(ticket)) return UiCompilationResult(CompilationStatus.SKIPPED)
             if (result.timedOut) {
                 logger.warn("UIC process timed out for ${uiFile.path}")
-                NotificationHelper.error(project, QtUiCompilerBundle.message("notification.error.timeout", 30))
+                failure(ticket, QtUiCompilerBundle.message("notification.error.timeout", 30), notify)
             } else if (result.exitCode != 0) {
                 val details = result.stderr.ifBlank { result.stdout }
                 logger.warn("UIC failed (exit code ${result.exitCode}) for ${uiFile.path}; command: ${commandLine.commandLineString}; output: $details")
-                NotificationHelper.compilationFailed(project, uiFile.name, result.exitCode, details)
+                val message = QtUiCompilerBundle.message("notification.error.compilation.failed", uiFile.name, result.exitCode)
+                failure(ticket, if (details.isBlank()) message else "$message\n${details.takeLast(2_000)}", notify)
             } else {
                 val completedOutput = temporary
                 if (ticket.publish { CompilationOutput.publish(completedOutput, output) } && isActive()) {
                     LocalFileSystem.getInstance().refreshNioFiles(listOf(output), true, false, null)
-                    NotificationHelper.compilationSuccess(project, uiFile.name, output.fileName.toString())
-                }
+                    if (notify) NotificationHelper.compilationSuccess(project, uiFile.name, output.fileName.toString())
+                    UiCompilationResult(CompilationStatus.SUCCESS)
+                } else UiCompilationResult(CompilationStatus.SKIPPED)
             }
         } catch (exception: ExecutionException) {
             invalidateCache()
-            compilationError(uiFile, ticket, exception)
+            compilationError(uiFile, ticket, exception, notify)
         } catch (exception: InvalidPathException) {
-            compilationError(uiFile, ticket, exception)
+            compilationError(uiFile, ticket, exception, notify)
         } catch (exception: IOException) {
-            compilationError(uiFile, ticket, exception)
+            compilationError(uiFile, ticket, exception, notify)
         } catch (exception: SecurityException) {
-            compilationError(uiFile, ticket, exception)
+            compilationError(uiFile, ticket, exception, notify)
         } catch (_: CancellationException) {
-            // Superseded or disposed project work must not notify the user.
+            UiCompilationResult(CompilationStatus.SKIPPED)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
+            UiCompilationResult(CompilationStatus.SKIPPED)
         } finally {
             temporary?.let {
                 try {
@@ -108,13 +187,17 @@ class UiCompilerService(private val project: Project) : Disposable {
         }
     }
 
-    private fun compilationError(uiFile: VirtualFile, ticket: CompilationQueue.Ticket, exception: Exception) {
+    private fun failure(ticket: CompilationQueue.Ticket, detail: String, notify: Boolean): UiCompilationResult {
+        if (notify && isCurrent(ticket)) NotificationHelper.error(project, detail)
+        return UiCompilationResult(CompilationStatus.FAILED, detail)
+    }
+
+    private fun compilationError(
+        uiFile: VirtualFile, ticket: CompilationQueue.Ticket, exception: Exception, notify: Boolean
+    ): UiCompilationResult {
         logger.warn("Cannot compile UI file: ${uiFile.path}", exception)
-        if (isCurrent(ticket)) {
-            NotificationHelper.error(project, QtUiCompilerBundle.message(
-                "notification.error.compilation.exception", uiFile.name, exception.message.orEmpty()
-            ))
-        }
+        return failure(ticket, QtUiCompilerBundle.message(
+            "notification.error.compilation.exception", uiFile.name, exception.message.orEmpty()), notify)
     }
 
     private fun buildCommandLine(

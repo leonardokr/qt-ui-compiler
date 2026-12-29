@@ -87,6 +87,12 @@ pending work and terminates its active compiler process.
 3. Upon saving a `.ui` file, the corresponding output file is generated or updated.
 4. Alternatively, right-click a `.ui` file in the **Project View** or **Editor** and select **Compile UI File**.
 
+Select multiple `.ui` files to compile them together. **Tools | Compile All UI
+Files** (`Ctrl+Alt+Shift+U`) compiles the whole project, or selected directories
+from the Project View. The batch skips excluded/ignored folders and the configured
+virtual environment, applies the UI filter, and reports a single summary with
+error details. Conflicting output paths are rejected instead of overwriting files.
+
 ### For CLion / C++ Users
 
 If you're using Qt with C++, the plugin will automatically detect the native `uic` executable in your PATH. Make sure Qt's bin directory is in your system PATH, or configure a custom UIC path in the settings.

@@ -45,6 +45,12 @@
     </extensions>
 
     <actions>
+        <action id="com.ziondev.qtui.actions.CompileAllUiFilesAction"
+                class="com.ziondev.qtui.actions.CompileAllUiFilesAction">
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="first"/>
+            <add-to-group group-id="ToolsMenu" anchor="first"/>
+            <keyboard-shortcut keymap="$default" first-keystroke="control alt shift U"/>
+        </action>
         <action id="com.ziondev.qtui.actions.CompileUiFileAction" 
                 class="com.ziondev.qtui.actions.CompileUiFileAction">
             <add-to-group group-id="EditorPopupMenu" anchor="first"/>

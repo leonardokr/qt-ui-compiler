@@ -16,16 +16,17 @@ class UiFileChangeListener(private val project: Project) : BulkFileListener {
     private val logger = Logger.getInstance(UiFileChangeListener::class.java)
 
     override fun after(events: MutableList<out VFileEvent>) {
+        if (project.isDisposed) return
         val settings = QtUiCompilerSettings.getInstance()
         if (!settings.state.autoCompileEnabled) return
 
-        if (project.isDisposed) return
-
+        val seen = mutableSetOf<String>()
         for (event in events) {
             // Only process content change events (file saved/modified)
             if (event !is VFileContentChangeEvent) continue
 
             val file = event.file
+            if (!file.isValid || !seen.add(file.path)) continue
 
             if (!UiFileDetector.isUiFile(file, project)) continue
 
